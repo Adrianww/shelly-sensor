@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Outdoor Sensor</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef2ff,#0a0d18);--card:light-dark(#fff,#131a2e);--ink:light-dark(#0b1020,#eef2ff);--mute:light-dark(#5a6380,#9aa3c0);--blue:#1240e0;--warm:#ff7a45;--line:light-dark(#d6ddf5,#26304d)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,system-ui,sans-serif}
+header{background:var(--blue);color:#fff;padding:max(20px,env(safe-area-inset-top)) 18px 18px}
+h1{margin:0;font-size:28px;line-height:1.1}
+header p{margin:4px 0 0;opacity:.85;font-size:15px}
+main{max-width:560px;margin:0 auto;padding:18px 16px 40px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px}
+.read{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.lbl{color:var(--mute);font-size:14px}
+.big{font-size:clamp(48px,15vw,76px);font-weight:600;line-height:1;white-space:nowrap}
+.big small{font-size:.38em;color:var(--mute);margin-left:3px}
+.t .big{color:var(--warm)}.h .big{color:var(--blue)}
+@media(prefers-color-scheme:dark){.h .big{color:#7b9bff}}
+.meta{margin-top:12px;color:var(--mute);font-size:14px;display:flex;gap:14px;flex-wrap:wrap}
+button,select{min-height:44px;border-radius:10px;font:500 16px -apple-system,system-ui,sans-serif;padding:0 16px}
+button{border:0;cursor:pointer}.primary{background:var(--blue);color:#fff}.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+select{border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+#status{font-size:15px;color:var(--mute)}
+.err{color:var(--warm)!important}
+ol{list-style:none;margin:0;padding:0}
+li{display:flex;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line);font-size:15px;font-variant-numeric:tabular-nums}
+li:first-child{border-top:0}
+.empty{color:var(--mute);text-align:center;padding:22px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Outdoor sensor</h1>
+  <p>Shelly BLU H&amp;T ZB · read over Bluetooth</p>
+</header>
+<main>
+  <section class="card" id="out"><div class="empty">Tap Connect to get the first reading.</div></section>
+
+  <section class="card">
+    <div class="row">
+      <button class="primary" id="go" type="button">Connect</button>
+      <button class="ghost" id="now" type="button" disabled>Read now</button>
+      <label class="lbl">Refresh
+        <select id="every">
+          <option value="60">every minute</option>
+          <option value="300" selected>every 5 min</option>
+          <option value="900">every 15 min</option>
+          <option value="0">manual only</option>
+        </select>
+      </label>
+    </div>
+    <p id="status">Not connected.</p>
+  </section>
+
+  <section class="card">
+    <div class="lbl" style="margin-bottom:6px">Recent readings</div>
+    <ol id="hist"></ol>
+  </section>
+</main>
+<script>
+{
+const SVC="de8a5aac-a99b-c315-0c80-60d4cbb51225";
+const CHR="d52246df-98ac-4d21-be1b-70d5f66a5ddb";
+const OBJ={0x00:["pid",1,1,0],0x01:["bat",1,1,0],0x02:["temp",2,.01,1],0x03:["hum",2,.01,0],0x0C:["volt",2,.001,0],0x2E:["hum",1,1,0],0x3A:["btn",1,1,0],0x45:["temp",2,.1,1],0xF0:["dev",2,1,0],0xF1:["fw",4,1,0],0xF2:["fwb",3,1,0]};
+const $=id=>document.getElementById(id);
+let device=null,timer=null,busy=false,hist=[];
+try{hist=JSON.parse(localStorage.getItem("shlive")||"[]")}catch(e){}
+
+function parse(b){
+  // the sample may start with the BTHome info byte (version 2 in the top bits)
+  const tryFrom=start=>{const r={};let i=start;
+    while(i<b.length){const o=OBJ[b[i++]];if(!o)break;const[n,len,sc,sg]=o;if(i+len>b.length)break;
+      let v=0;for(let k=len-1;k>=0;k--)v=v*256+b[i+k];if(sg&&v>=2**(8*len-1))v-=2**(8*len);
+      r[n]=Math.round(v*sc*100)/100;i+=len}
+    return r};
+  let r=((b[0]>>5)===2)?tryFrom(1):{};
+  if(r.temp===undefined)r=tryFrom(0);
+  return r;
+}
+
+function status(t,bad){$("status").textContent=t;$("status").className=bad?"err":""}
+
+function render(r,at){
+  const t=r.temp,h=r.hum;
+  $("out").innerHTML=`<div class="read">
+    <div class="t"><div class="lbl">Temperature</div><div class="big">${t===undefined?"–":t.toFixed(1)}<small>°C</small></div></div>
+    <div class="h"><div class="lbl">Humidity</div><div class="big">${h===undefined?"–":Math.round(h)}<small>%</small></div></div></div>
+    <div class="meta"><span>Updated ${at.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</span>${r.bat!==undefined?`<span>Battery ${r.bat} %</span>`:""}</div>`;
+}
+
+function renderHist(){
+  $("hist").innerHTML=hist.length?hist.map(x=>{const d=new Date(x.at);
+    return `<li><span>${d.toLocaleDateString([], {day:"numeric",month:"short"})} ${d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</span><span>${x.t===undefined?"–":x.t.toFixed(1)} °C · ${x.h===undefined?"–":Math.round(x.h)} %</span></li>`}).join(""):'<li class="lbl"><span>No readings yet.</span></li>';
+}
+
+async function readOnce(){
+  if(!device||busy)return;busy=true;
+  try{
+    status("Connecting…");
+    const server=device.gatt.connected?device.gatt:await device.gatt.connect();
+    const svc=await server.getPrimaryService(SVC);
+    const ch=await svc.getCharacteristic(CHR);
+    const dv=await ch.readValue();
+    const b=[...new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength)];
+    const r=parse(b);
+    if(r.temp===undefined&&r.hum===undefined){
+      status("Connected, but no reading in the data: "+b.map(x=>x.toString(16).padStart(2,"0")).join(" "),true);
+    }else{
+      const at=new Date();render(r,at);
+      hist.unshift({at:at.toISOString(),t:r.temp,h:r.hum});hist=hist.slice(0,48);
+      try{localStorage.setItem("shlive",JSON.stringify(hist))}catch(e){}
+      renderHist();status("OK. Disconnected to save the sensor's battery.");
+    }
+  }catch(e){status("Couldn't read: "+(e&&e.message||e)+". Move closer or tap Read now.",true)}
+  finally{try{device.gatt.connected&&device.gatt.disconnect()}catch(e){}busy=false}
+}
+
+function schedule(){
+  clearInterval(timer);const s=+$("every").value;
+  if(device&&s)timer=setInterval(readOnce,s*1000);
+}
+
+$("go").addEventListener("click",async()=>{
+  if(!navigator.bluetooth){status("This browser has no Bluetooth access. On iPhone, open this page in the free Bluefy browser.",true);return}
+  try{
+    device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"SBHT"}],optionalServices:[SVC]});
+    $("go").textContent="Change sensor";$("now").disabled=false;
+    await readOnce();schedule();
+  }catch(e){if(e&&e.name!=="NotFoundError")status("Couldn't connect: "+(e.message||e),true)}
+});
+$("now").addEventListener("click",readOnce);
+$("every").addEventListener("change",schedule);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&device)readOnce()});
+renderHist();
+if(hist[0])render({temp:hist[0].t,hum:hist[0].h},new Date(hist[0].at));
+}
+</script>
+</body>
+</html>
