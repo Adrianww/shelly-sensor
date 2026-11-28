@@ -56,6 +56,7 @@ li:first-child{border-top:0}
       </label>
     </div>
     <p id="status">Not connected.</p>
+    <pre id="dbg" style="font-size:13px;white-space:pre-wrap;color:var(--mute);margin:0"></pre>
   </section>
 
   <section class="card">
@@ -117,6 +118,11 @@ function onAdv(ev){
   let dv=null;const keys=[];
   try{if(ev.serviceData)ev.serviceData.forEach((v,k)=>{keys.push(String(k));if(String(k).toLowerCase().includes("fcd2"))dv=v})}catch(e){}
   keysSeen=keys.join(", ")||"none";
+  try{
+    const md=[];if(ev.manufacturerData)ev.manufacturerData.forEach((v,k)=>md.push(Number(k).toString(16)+": "+hex([...new Uint8Array(v.buffer,v.byteOffset,v.byteLength)])));
+    const sd=[];if(ev.serviceData)ev.serviceData.forEach((v,k)=>sd.push(String(k)+": "+hex([...new Uint8Array(v.buffer,v.byteOffset,v.byteLength)])));
+    $("dbg").textContent=`Broadcast #${heard}\nname: ${ev.name||device.name||"-"}\nrssi: ${ev.rssi}\nuuids: ${(ev.uuids||[]).join(", ")||"-"}\nmanufacturer: ${md.join(" | ")||"-"}\nservice: ${sd.join(" | ")||"-"}`;
+  }catch(e){$("dbg").textContent="debug error: "+e.message}
   if(!dv){if(!lastAdv)status(`Heard ${heard} broadcast(s), but no reading data yet (data labels: ${keysSeen}). Keep waiting up to a minute…`);return}
   const b=[...new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength)];
   if(b[0]&1){status("Broadcasts are encrypted. Turn encryption off in the Shelly BLE Debug app.",true);return}
@@ -167,7 +173,7 @@ $("go").addEventListener("click",async()=>{
   try{
     // iOS swaps the broadcast name (SBHT-203C) for the device's internal name after the
     // first connection, so match on Shelly's manufacturer ID too, and fall back to all devices.
-    const opt=[SVC,BTHOME];
+    const opt=[SVC,0xfcd2];
     try{
       device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"SBHT"},{namePrefix:"Shelly"},{manufacturerData:[{companyIdentifier:0x0BA9}]}],optionalServices:opt,optionalManufacturerData:[0x0BA9]});
     }catch(e){
@@ -184,7 +190,7 @@ $("now").addEventListener("click",readOnce);
 $("all").addEventListener("click",async()=>{
   if(!navigator.bluetooth){status("Open this page in Bluefy.",true);return}
   try{
-    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC,BTHOME]});
+    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC,0xfcd2]});
     $("go").textContent="Change sensor";$("now").disabled=false;
     status("Selected: "+(device.name||"unnamed device"));
     if(!(await startListening())){await readOnce();schedule()}
