@@ -110,9 +110,13 @@ function store(r,src){
   renderHist();status(src);
 }
 
+let heard=0,keysSeen="";
 function onAdv(ev){
-  const dv=ev.serviceData&&(ev.serviceData.get(BTHOME)||ev.serviceData.get(0xfcd2));
-  if(!dv)return;
+  heard++;
+  let dv=null;const keys=[];
+  try{if(ev.serviceData)ev.serviceData.forEach((v,k)=>{keys.push(String(k));if(String(k).toLowerCase().includes("fcd2"))dv=v})}catch(e){}
+  keysSeen=keys.join(", ")||"none";
+  if(!dv){if(!lastAdv)status(`Heard ${heard} broadcast(s), but no reading data yet (data labels: ${keysSeen}). Keep waiting up to a minute…`);return}
   const b=[...new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength)];
   if(b[0]&1){status("Broadcasts are encrypted. Turn encryption off in the Shelly BLE Debug app.",true);return}
   const r=parse(b);
@@ -128,7 +132,7 @@ async function startListening(){
     device.addEventListener("advertisementreceived",onAdv);
     await withTimeout(device.watchAdvertisements(),10000,"Starting to listen");
     listening=true;status("Listening for the sensor's broadcast (up to a minute)…");
-    setTimeout(()=>{if(!lastAdv){status("No broadcast heard yet, trying a direct connection…");readOnce()}},75000);
+    setTimeout(()=>{if(!lastAdv)status(heard?`Heard ${heard} broadcast(s) in 2 minutes but none had readings (data labels: ${keysSeen}). Screenshot this for Claude.`:"Bluefy passed no broadcasts to the page in 2 minutes. Screenshot this for Claude.",true)},120000);
     return true;
   }catch(e){status("Listening not supported here ("+(e.message||e)+"), trying a direct connection…");return false}
 }
