@@ -45,6 +45,7 @@ li:first-child{border-top:0}
     <div class="row">
       <button class="primary" id="go" type="button">Connect</button>
       <button class="ghost" id="now" type="button" disabled>Read now</button>
+      <button class="ghost" id="all" type="button">Show all devices</button>
       <label class="lbl">Refresh
         <select id="every">
           <option value="60">every minute</option>
@@ -164,12 +165,31 @@ function schedule(){
 $("go").addEventListener("click",async()=>{
   if(!navigator.bluetooth){status("This browser has no Bluetooth access. On iPhone, open this page in the free Bluefy browser.",true);return}
   try{
-    device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"SBHT"}],optionalServices:[SVC,BTHOME]});
+    // iOS swaps the broadcast name (SBHT-203C) for the device's internal name after the
+    // first connection, so match on Shelly's manufacturer ID too, and fall back to all devices.
+    const opt=[SVC,BTHOME];
+    try{
+      device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"SBHT"},{namePrefix:"Shelly"},{manufacturerData:[{companyIdentifier:0x0BA9}]}],optionalServices:opt,optionalManufacturerData:[0x0BA9]});
+    }catch(e){
+      if(e&&e.name==="TypeError"||String(e&&e.message||e).match(/manufacturer|filter|support/i)){
+        status("Pick the Shelly sensor from the full list (look for SBHT or Shelly).");
+        device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:opt});
+      }else throw e;
+    }
     $("go").textContent="Change sensor";$("now").disabled=false;
     if(!(await startListening())){await readOnce();schedule()}
-  }catch(e){if(e&&e.name!=="NotFoundError")status("Couldn't connect: "+(e.message||e),true)}
+  }catch(e){if(e&&e.name!=="NotFoundError")status("Couldn't connect: "+(e.message||e)+" (if the sensor wasn't in the list, tap Show all devices)",true);$("all").hidden=false}
 });
 $("now").addEventListener("click",readOnce);
+$("all").addEventListener("click",async()=>{
+  if(!navigator.bluetooth){status("Open this page in Bluefy.",true);return}
+  try{
+    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC,BTHOME]});
+    $("go").textContent="Change sensor";$("now").disabled=false;
+    status("Selected: "+(device.name||"unnamed device"));
+    if(!(await startListening())){await readOnce();schedule()}
+  }catch(e){status("Nothing selected ("+(e.message||e)+").",true)}
+});
 $("every").addEventListener("change",schedule);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&device&&!listening)readOnce()});
 renderHist();
