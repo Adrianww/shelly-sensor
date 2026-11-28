@@ -113,24 +113,57 @@ function store(r,src){
 }
 
 let heard=0,keysSeen="";
+function toBytes(v){
+  if(v==null)return null;
+  if(v instanceof DataView)return [...new Uint8Array(v.buffer,v.byteOffset,v.byteLength)];
+  if(v instanceof ArrayBuffer)return [...new Uint8Array(v)];
+  if(ArrayBuffer.isView(v))return [...new Uint8Array(v.buffer,v.byteOffset,v.byteLength)];
+  if(Array.isArray(v))return v.map(Number);
+  if(typeof v==="string"){const h=v.replace(/^0x/i,"").replace(/[^0-9a-f]/gi,"");
+    if(h.length&&h.length%2===0&&/^[0-9a-f\s:-]+$/i.test(v.replace(/^0x/i,"")))return h.match(/../g).map(x=>parseInt(x,16));
+    try{return [...atob(v)].map(c=>c.charCodeAt(0))}catch(e){return null}}
+  if(typeof v==="object"&&v.buffer)return toBytes(v.buffer);
+  return null;
+}
+function entries(m){
+  if(!m)return [];
+  if(typeof m.forEach==="function"&&!(Array.isArray(m))){const out=[];try{m.forEach((v,k)=>out.push([String(k),v]))}catch(e){}if(out.length)return out}
+  if(Array.isArray(m))return m.map((x,i)=>[String(x.uuid||x.key||x.companyIdentifier||i),x.data||x.value||x]);
+  return Object.entries(m);
+}
 function onAdv(ev){
   heard++;
-  let dv=null;const keys=[];
-  try{if(ev.serviceData)ev.serviceData.forEach((v,k)=>{keys.push(String(k));if(String(k).toLowerCase().includes("fcd2"))dv=v})}catch(e){}
-  keysSeen=keys.join(", ")||"none";
-  try{
-    const md=[];if(ev.manufacturerData)ev.manufacturerData.forEach((v,k)=>md.push(Number(k).toString(16)+": "+hex([...new Uint8Array(v.buffer,v.byteOffset,v.byteLength)])));
-    const sd=[];if(ev.serviceData)ev.serviceData.forEach((v,k)=>sd.push(String(k)+": "+hex([...new Uint8Array(v.buffer,v.byteOffset,v.byteLength)])));
-    $("dbg").textContent=`Broadcast #${heard}\nname: ${ev.name||device.name||"-"}\nrssi: ${ev.rssi}\nuuids: ${(ev.uuids||[]).join(", ")||"-"}\nmanufacturer: ${md.join(" | ")||"-"}\nservice: ${sd.join(" | ")||"-"}`;
-  }catch(e){$("dbg").textContent="debug error: "+e.message}
-  if(!dv){if(!lastAdv)status(`Heard ${heard} broadcast(s), but no reading data yet (data labels: ${keysSeen}). Keep waiting up to a minute…`);return}
-  const b=[...new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength)];
+  const name=ev.name||(ev.device&&ev.device.name)||"";
+  const sd=entries(ev.serviceData),md=entries(ev.manufacturerData);
+  const ours=/sbht|shelly/i.test(name)||sd.some(([k])=>/fcd2/i.test(k))||md.some(([k])=>/^(3001|0?ba9|0x0?ba9)$/i.test(k));
+  let dv=null;
+  for(const [k,v] of sd)if(/fcd2/i.test(k))dv=toBytes(v);
+  if(ours||heard<3){
+    const props=[];for(const k in ev)props.push(k);
+    $("dbg").textContent=`Broadcasts heard: ${heard}\nlast relevant: ${name||"(no name)"} rssi ${ev.rssi}\nevent fields: ${props.join(", ")}\nservice: ${sd.map(([k,v])=>k+" = "+(toBytes(v)?hex(toBytes(v)):typeof v)).join(" | ")||"-"}\nmanufacturer: ${md.map(([k,v])=>k+" = "+(toBytes(v)?hex(toBytes(v)):typeof v)).join(" | ")||"-"}`;
+  }
+  keysSeen=sd.map(([k])=>k).join(", ")||"none";
+  if(!dv)return;
+  const b=dv;
   if(b[0]&1){status("Broadcasts are encrypted. Turn encryption off in the Shelly BLE Debug app.",true);return}
   const r=parse(b);
   if(r.temp===undefined&&r.hum===undefined)return;
   if(r.pid!==undefined&&r.pid===lastPid)return;lastPid=r.pid;
   lastAdv=Date.now();
-  store(r,"Listening. Updates by itself about every minute, no connection needed.");
+  store(r,"Listening. Updates by itself about every minute.");
+}
+
+async function startGlobal(){
+  const bt=navigator.bluetooth;
+  bt.addEventListener("advertisementreceived",onAdv);
+  const errs=[];let ok=false;
+  for(const o of [{acceptAllAdvertisements:true,keepRepeatedDevices:true},{acceptAllAdvertisements:true},{}]){
+    try{await withTimeout(bt.watchAdvertisements(o),10000,"Starting to listen");ok=true;break}catch(e){errs.push(e&&e.message||String(e))}
+  }
+  if(!ok)throw new Error(errs.join(" / "));
+  listening=true;$("go").textContent="Listening…";
+  status("Listening to nearby broadcasts. A reading should appear within a minute.");
+  setTimeout(()=>{if(!lastAdv)status(heard?`Heard ${heard} broadcasts in 2 minutes, none with a reading yet. Screenshot this for Claude.`:"Bluefy delivered no broadcasts in 2 minutes. Screenshot this for Claude.",true)},120000);
 }
 
 async function startListening(){
@@ -170,6 +203,9 @@ function schedule(){
 
 $("go").addEventListener("click",async()=>{
   if(!navigator.bluetooth){status("This browser has no Bluetooth access. On iPhone, open this page in the free Bluefy browser.",true);return}
+  if(typeof navigator.bluetooth.watchAdvertisements==="function"&&!listening){
+    try{await startGlobal();return}catch(e){status("Bluefy listener failed ("+(e.message||e)+"), trying the device picker…")}
+  }
   try{
     // iOS swaps the broadcast name (SBHT-203C) for the device's internal name after the
     // first connection, so match on Shelly's manufacturer ID too, and fall back to all devices.
