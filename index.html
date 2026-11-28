@@ -56,6 +56,7 @@ li:first-child{border-top:0}
       </label>
     </div>
     <p id="status">Not connected.</p>
+    <pre id="cap" style="font-size:13px;white-space:pre-wrap;color:var(--mute);margin:0 0 6px"></pre>
     <pre id="dbg" style="font-size:13px;white-space:pre-wrap;color:var(--mute);margin:0"></pre>
   </section>
 
@@ -138,9 +139,16 @@ function onAdv(ev){
   const ours=/sbht|shelly/i.test(name)||sd.some(([k])=>/fcd2/i.test(k))||md.some(([k])=>/^(3001|0?ba9|0x0?ba9)$/i.test(k));
   let dv=null;
   for(const [k,v] of sd)if(/fcd2/i.test(k))dv=toBytes(v);
+  const tries=[];
+  if(ev.serviceData&&typeof ev.serviceData.get==="function")for(const k of [BTHOME,"0000FCD2-0000-1000-8000-00805F9B34FB","fcd2","FCD2",0xfcd2]){
+    try{const v=ev.serviceData.get(k);if(v){tries.push("get("+k+") ok");if(!dv)dv=toBytes(v)}}catch(e){tries.push("get("+k+") err")}}
+  let mdirect="";
+  if(ev.manufacturerData&&typeof ev.manufacturerData.get==="function")for(const k of [0x0BA9,"0x0ba9","2985"]){
+    try{const v=ev.manufacturerData.get(k);if(v)mdirect+=k+" = "+hex(toBytes(v)||[])+" "}catch(e){}}
+  const sizes="sizes: service "+(ev.serviceData&&ev.serviceData.size)+", manufacturer "+(ev.manufacturerData&&ev.manufacturerData.size)+(tries.length?" · "+tries.join(", "):"")+(mdirect?" · mfr "+mdirect:"");
   if(ours||heard<3){
     const props=[];for(const k in ev)props.push(k);
-    $("dbg").textContent=`Broadcasts heard: ${heard}\nlast relevant: ${name||"(no name)"} rssi ${ev.rssi}\nevent fields: ${props.join(", ")}\nservice: ${sd.map(([k,v])=>k+" = "+(toBytes(v)?hex(toBytes(v)):typeof v)).join(" | ")||"-"}\nmanufacturer: ${md.map(([k,v])=>k+" = "+(toBytes(v)?hex(toBytes(v)):typeof v)).join(" | ")||"-"}`;
+    $("dbg").textContent=`Broadcasts heard: ${heard}\n${sizes}\nlast relevant: ${name||"(no name)"} rssi ${ev.rssi}\nservice: ${sd.map(([k,v])=>k+" = "+(toBytes(v)?hex(toBytes(v)):typeof v)).join(" | ")||"-"}\nmanufacturer: ${md.map(([k,v])=>k+" = "+(toBytes(v)?hex(toBytes(v)):typeof v)).join(" | ")||"-"}`;
   }
   keysSeen=sd.map(([k])=>k).join(", ")||"none";
   if(!dv)return;
@@ -205,7 +213,7 @@ function schedule(){
 $("go").addEventListener("click",async()=>{
   if(!navigator.bluetooth){status("This browser has no Bluetooth access. On iPhone, open this page in the free Bluefy browser.",true);return}
   if((typeof navigator.bluetooth.watchAdvertisements==="function"||typeof navigator.bluetooth.requestLEScan==="function")&&!listening){
-    try{await startGlobal();return}catch(e){$("dbg").textContent="Bluefy listener failed: "+(e&&e.message||e)+"\n"+$("dbg").textContent}
+    try{await startGlobal();$("cap").textContent+="\nBluefy listener: running";return}catch(e){$("cap").textContent+="\nBluefy listener failed: "+(e&&e.message||e)}
   }
   try{
     // iOS swaps the broadcast name (SBHT-203C) for the device's internal name after the
@@ -216,7 +224,7 @@ $("go").addEventListener("click",async()=>{
     }catch(e){
       if(e&&e.name==="TypeError"||String(e&&e.message||e).match(/manufacturer|filter|support/i)){
         status("Pick the Shelly sensor from the full list (look for SBHT or Shelly).");
-        device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:opt});
+        device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:opt,optionalManufacturerData:[0x0BA9]});
       }else throw e;
     }
     $("go").textContent="Change sensor";$("now").disabled=false;
@@ -227,7 +235,7 @@ $("now").addEventListener("click",readOnce);
 $("all").addEventListener("click",async()=>{
   if(!navigator.bluetooth){status("Open this page in Bluefy.",true);return}
   try{
-    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC,BTHOME]});
+    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC,BTHOME,"0000FCD2-0000-1000-8000-00805F9B34FB"],optionalManufacturerData:[0x0BA9]});
     $("go").textContent="Change sensor";$("now").disabled=false;
     status("Selected: "+(device.name||"unnamed device"));
     if(!(await startListening())){await readOnce();schedule()}
@@ -235,7 +243,7 @@ $("all").addEventListener("click",async()=>{
 });
 $("every").addEventListener("change",schedule);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&device&&!listening)readOnce()});
-$("dbg").textContent="Version 7 · watchAdvertisements: "+(navigator.bluetooth?typeof navigator.bluetooth.watchAdvertisements:"no bluetooth")+" · requestLEScan: "+(navigator.bluetooth?typeof navigator.bluetooth.requestLEScan:"-");
+$("cap").textContent="Version 8 · watchAdvertisements: "+(navigator.bluetooth?typeof navigator.bluetooth.watchAdvertisements:"no bluetooth")+" · requestLEScan: "+(navigator.bluetooth?typeof navigator.bluetooth.requestLEScan:"-");
 renderHist();
 if(hist[0])render({temp:hist[0].t,hum:hist[0].h},new Date(hist[0].at));
 }
