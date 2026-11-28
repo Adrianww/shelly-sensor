@@ -98,44 +98,76 @@ function renderHist(){
     return `<li><span>${d.toLocaleDateString([], {day:"numeric",month:"short"})} ${d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</span><span>${x.t===undefined?"–":x.t.toFixed(1)} °C · ${x.h===undefined?"–":Math.round(x.h)} %</span></li>`}).join(""):'<li class="lbl"><span>No readings yet.</span></li>';
 }
 
+const BTHOME="0000fcd2-0000-1000-8000-00805f9b34fb";
+let listening=false,lastAdv=0,lastPid=null;
+const hex=b=>b.map(x=>x.toString(16).padStart(2,"0")).join(" ");
+const withTimeout=(p,ms,step)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error(step+" timed out")),ms))]);
+
+function store(r,src){
+  const at=new Date();render(r,at);
+  hist.unshift({at:at.toISOString(),t:r.temp,h:r.hum});hist=hist.slice(0,48);
+  try{localStorage.setItem("shlive",JSON.stringify(hist))}catch(e){}
+  renderHist();status(src);
+}
+
+function onAdv(ev){
+  const dv=ev.serviceData&&(ev.serviceData.get(BTHOME)||ev.serviceData.get(0xfcd2));
+  if(!dv)return;
+  const b=[...new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength)];
+  if(b[0]&1){status("Broadcasts are encrypted. Turn encryption off in the Shelly BLE Debug app.",true);return}
+  const r=parse(b);
+  if(r.temp===undefined&&r.hum===undefined)return;
+  if(r.pid!==undefined&&r.pid===lastPid)return;lastPid=r.pid;
+  lastAdv=Date.now();
+  store(r,"Listening. Updates by itself about every minute, no connection needed.");
+}
+
+async function startListening(){
+  if(!device.watchAdvertisements)return false;
+  try{
+    device.addEventListener("advertisementreceived",onAdv);
+    await withTimeout(device.watchAdvertisements(),10000,"Starting to listen");
+    listening=true;status("Listening for the sensor's broadcast (up to a minute)…");
+    setTimeout(()=>{if(!lastAdv){status("No broadcast heard yet, trying a direct connection…");readOnce()}},75000);
+    return true;
+  }catch(e){status("Listening not supported here ("+(e.message||e)+"), trying a direct connection…");return false}
+}
+
 async function readOnce(){
   if(!device||busy)return;busy=true;
   try{
-    status("Connecting…");
-    const server=device.gatt.connected?device.gatt:await device.gatt.connect();
-    const svc=await server.getPrimaryService(SVC);
-    const ch=await svc.getCharacteristic(CHR);
-    const dv=await ch.readValue();
+    status("Step 1/4: connecting…");
+    const server=device.gatt.connected?device.gatt:await withTimeout(device.gatt.connect(),15000,"Connecting");
+    status("Step 2/4: finding the Shelly service…");
+    const svc=await withTimeout(server.getPrimaryService(SVC),10000,"Finding the service");
+    status("Step 3/4: finding the data field…");
+    const ch=await withTimeout(svc.getCharacteristic(CHR),10000,"Finding the data field");
+    status("Step 4/4: reading…");
+    const dv=await withTimeout(ch.readValue(),10000,"Reading");
     const b=[...new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength)];
     const r=parse(b);
-    if(r.temp===undefined&&r.hum===undefined){
-      status("Connected, but no reading in the data: "+b.map(x=>x.toString(16).padStart(2,"0")).join(" "),true);
-    }else{
-      const at=new Date();render(r,at);
-      hist.unshift({at:at.toISOString(),t:r.temp,h:r.hum});hist=hist.slice(0,48);
-      try{localStorage.setItem("shlive",JSON.stringify(hist))}catch(e){}
-      renderHist();status("OK. Disconnected to save the sensor's battery.");
-    }
-  }catch(e){status("Couldn't read: "+(e&&e.message||e)+". Move closer or tap Read now.",true)}
+    if(r.temp===undefined&&r.hum===undefined)status("Connected, but no reading in the data: "+hex(b),true);
+    else store(r,"OK via direct connection. Disconnected to save the sensor's battery.");
+  }catch(e){status("Couldn't read: "+(e&&e.message||e)+". Take a screenshot of this and send it to Claude.",true)}
   finally{try{device.gatt.connected&&device.gatt.disconnect()}catch(e){}busy=false}
 }
 
 function schedule(){
   clearInterval(timer);const s=+$("every").value;
-  if(device&&s)timer=setInterval(readOnce,s*1000);
+  if(device&&s&&!listening)timer=setInterval(readOnce,s*1000);
 }
 
 $("go").addEventListener("click",async()=>{
   if(!navigator.bluetooth){status("This browser has no Bluetooth access. On iPhone, open this page in the free Bluefy browser.",true);return}
   try{
-    device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"SBHT"}],optionalServices:[SVC]});
+    device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"SBHT"}],optionalServices:[SVC,BTHOME]});
     $("go").textContent="Change sensor";$("now").disabled=false;
-    await readOnce();schedule();
+    if(!(await startListening())){await readOnce();schedule()}
   }catch(e){if(e&&e.name!=="NotFoundError")status("Couldn't connect: "+(e.message||e),true)}
 });
 $("now").addEventListener("click",readOnce);
 $("every").addEventListener("change",schedule);
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&device)readOnce()});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&device&&!listening)readOnce()});
 renderHist();
 if(hist[0])render({temp:hist[0].t,hum:hist[0].h},new Date(hist[0].at));
 }
