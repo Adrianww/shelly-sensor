@@ -157,8 +157,9 @@ async function startGlobal(){
   const bt=navigator.bluetooth;
   bt.addEventListener("advertisementreceived",onAdv);
   const errs=[];let ok=false;
-  for(const o of [{acceptAllAdvertisements:true,keepRepeatedDevices:true},{acceptAllAdvertisements:true},{}]){
-    try{await withTimeout(bt.watchAdvertisements(o),10000,"Starting to listen");ok=true;break}catch(e){errs.push(e&&e.message||String(e))}
+  const fns=[];if(typeof bt.watchAdvertisements==="function")fns.push(o=>bt.watchAdvertisements(o));if(typeof bt.requestLEScan==="function")fns.push(o=>bt.requestLEScan(o));
+  outer:for(const fn of fns)for(const o of [{acceptAllAdvertisements:true,keepRepeatedDevices:true},{acceptAllAdvertisements:true},{}]){
+    try{await withTimeout(fn(o),10000,"Starting to listen");ok=true;break outer}catch(e){errs.push(e&&e.message||String(e))}
   }
   if(!ok)throw new Error(errs.join(" / "));
   listening=true;$("go").textContent="Listening…";
@@ -203,13 +204,13 @@ function schedule(){
 
 $("go").addEventListener("click",async()=>{
   if(!navigator.bluetooth){status("This browser has no Bluetooth access. On iPhone, open this page in the free Bluefy browser.",true);return}
-  if(typeof navigator.bluetooth.watchAdvertisements==="function"&&!listening){
-    try{await startGlobal();return}catch(e){status("Bluefy listener failed ("+(e.message||e)+"), trying the device picker…")}
+  if((typeof navigator.bluetooth.watchAdvertisements==="function"||typeof navigator.bluetooth.requestLEScan==="function")&&!listening){
+    try{await startGlobal();return}catch(e){$("dbg").textContent="Bluefy listener failed: "+(e&&e.message||e)+"\n"+$("dbg").textContent}
   }
   try{
     // iOS swaps the broadcast name (SBHT-203C) for the device's internal name after the
     // first connection, so match on Shelly's manufacturer ID too, and fall back to all devices.
-    const opt=[SVC,0xfcd2];
+    const opt=[SVC,BTHOME];
     try{
       device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"SBHT"},{namePrefix:"Shelly"},{manufacturerData:[{companyIdentifier:0x0BA9}]}],optionalServices:opt,optionalManufacturerData:[0x0BA9]});
     }catch(e){
@@ -226,7 +227,7 @@ $("now").addEventListener("click",readOnce);
 $("all").addEventListener("click",async()=>{
   if(!navigator.bluetooth){status("Open this page in Bluefy.",true);return}
   try{
-    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC,0xfcd2]});
+    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC,BTHOME]});
     $("go").textContent="Change sensor";$("now").disabled=false;
     status("Selected: "+(device.name||"unnamed device"));
     if(!(await startListening())){await readOnce();schedule()}
@@ -234,6 +235,7 @@ $("all").addEventListener("click",async()=>{
 });
 $("every").addEventListener("change",schedule);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&device&&!listening)readOnce()});
+$("dbg").textContent="Version 7 · watchAdvertisements: "+(navigator.bluetooth?typeof navigator.bluetooth.watchAdvertisements:"no bluetooth")+" · requestLEScan: "+(navigator.bluetooth?typeof navigator.bluetooth.requestLEScan:"-");
 renderHist();
 if(hist[0])render({temp:hist[0].t,hum:hist[0].h},new Date(hist[0].at));
 }
